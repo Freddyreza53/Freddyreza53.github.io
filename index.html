@@ -333,7 +333,7 @@ const OWNERS = [
   { name:'Simon',    teams:['Spain','Canada','Norway'] },
   { name:'Fernando', teams:['Morocco','Ecuador','Qatar'] },
   { name:'Fregoso',  teams:['Switzerland','Paraguay','DR Congo'] },
-  { name:'(sal)-T',        teams:['Croatia','Iran','South Africa'] },
+  { name:'T',        teams:['Croatia','Iran','South Africa'] },
   { name:'Tata',     teams:['Colombia','Turkiye','Uzbekistan'] },
   { name:'Juan',     teams:['Brazil','Senegal','Iraq'] },
   { name:'Sakai',    teams:['Germany','Australia','Panama'] },
@@ -416,10 +416,12 @@ function stageLabel(s) {
 }
 
 // ── SCORING ────────────────────────────────────────────────────────────────
-function calcPoints(w, d, gf, stage) {
+// calcPoints uses peakStage (furthest round reached) not current stage,
+// so eliminated teams keep their advancement bonuses.
+function calcPoints(w, d, gf, peakStage) {
   let p = w*3 + d*1 + gf*1;
   const adv = ['r32','r16','qf','sf','final','champion'];
-  const idx = adv.indexOf(stage);
+  const idx = adv.indexOf(peakStage);
   if (idx>=0) p+=2;
   if (idx>=1) p+=2;
   if (idx>=2) p+=4;
@@ -429,7 +431,7 @@ function calcPoints(w, d, gf, stage) {
   return p;
 }
 
-function ptsBreakdown(w, d, gf, stage) {
+function ptsBreakdown(w, d, gf, peakStage) {
   const rows = [];
   if (w)  rows.push([`${w} Win${w>1?'s':''}`, `+${w*3}`]);
   if (d)  rows.push([`${d} Draw${d>1?'s':''}`, `+${d}`]);
@@ -437,7 +439,7 @@ function ptsBreakdown(w, d, gf, stage) {
   const adv = ['r32','r16','qf','sf','final','champion'];
   const bonusLabels = ['Round of 32','Round of 16','Quarter-Finals','Semi-Finals','Final','Champion'];
   const bonusPts   = [2,2,4,6,8,12];
-  const idx = adv.indexOf(stage);
+  const idx = adv.indexOf(peakStage);
   for (let i=0;i<=idx;i++) rows.push([bonusLabels[i], `+${bonusPts[i]}`]);
   return rows;
 }
@@ -475,8 +477,15 @@ async function loadData() {
   }
 
   const teamStats = {};
-  const ensure = n => { if(!teamStats[n]) teamStats[n]={w:0,d:0,l:0,gf:0,ga:0,stage:'group_md1'}; };
-  const upgrade = (n,s) => { ensure(n); if(stageRank(s)>stageRank(teamStats[n].stage)) teamStats[n].stage=s; };
+  const ensure = n => { if(!teamStats[n]) teamStats[n]={w:0,d:0,l:0,gf:0,ga:0,stage:'group_md1',peakStage:'group_md1'}; };
+  const upgrade = (n,s) => {
+    ensure(n);
+    // Always track the furthest stage reached for bonus point calculation
+    if(stageRank(s)>stageRank(teamStats[n].peakStage)) teamStats[n].peakStage=s;
+    // Only upgrade current stage if not already marked out
+    // (so eliminated badge stays, but peakStage above still captures it)
+    if(stageRank(s)>stageRank(teamStats[n].stage)) teamStats[n].stage=s;
+  };
 
   for (const g of games) {
     const type=((g.type||'')).toLowerCase(), md=parseInt(g.matchday||1);
@@ -509,8 +518,9 @@ async function loadData() {
         if(hw){teamStats[hN].w++;teamStats[aN].l++;}
         else if(aw){teamStats[aN].w++;teamStats[hN].l++;}
         if(type!=='third'){
-          if(hw) teamStats[aN].stage='out';
-          else if(aw) teamStats[hN].stage='out';
+          // Mark eliminated: overwrite stage only, peakStage keeps the round they reached
+          if(hw){ ensure(aN); teamStats[aN].stage='out'; }
+          else if(aw){ ensure(hN); teamStats[hN].stage='out'; }
         }
         if(type==='final'){
           if(hw) teamStats[hN].stage='champion';
@@ -527,10 +537,11 @@ function buildSummaries(teamStats) {
   return OWNERS.map(owner => {
     let totalPts=0,totalW=0,totalD=0,totalL=0,totalGF=0,totalGA=0;
     const teams = owner.teams.map(team => {
-      const s=teamStats[team]||{w:0,d:0,l:0,gf:0,ga:0,stage:'group_md1'};
-      const pts=calcPoints(s.w,s.d,s.gf,s.stage);
+      const s=teamStats[team]||{w:0,d:0,l:0,gf:0,ga:0,stage:'group_md1',peakStage:'group_md1'};
+      const peakStage = s.peakStage || s.stage; // fallback for safety
+      const pts=calcPoints(s.w,s.d,s.gf,peakStage);
       totalPts+=pts;totalW+=s.w;totalD+=s.d;totalL+=s.l;totalGF+=s.gf;totalGA+=s.ga;
-      return {team,pts,...s};
+      return {team,pts,...s,peakStage};
     });
     return {name:owner.name,pts:totalPts,w:totalW,d:totalD,l:totalL,gf:totalGF,ga:totalGA,gd:totalGF-totalGA,teams};
   }).sort((a,b)=>b.pts-a.pts||b.gd-a.gd||b.w-a.w);
@@ -571,7 +582,7 @@ function renderRankings(summaries, teamStats) {
 function renderTeams(summaries) {
   const cards=summaries.map((s,i)=>{
     const teamRows=s.teams.map(t=>{
-      const breakdown=ptsBreakdown(t.w,t.d,t.gf,t.stage);
+      const breakdown=ptsBreakdown(t.w,t.d,t.gf,t.peakStage||t.stage);
       const ttRows=breakdown.map(([label,val])=>`
         <div class="ttrow"><span>${label}</span><span>${val}</span></div>`).join('');
       const ttotal=`<div class="ttdiv"></div><div class="ttrow tttotal"><span>Total</span><span>${t.pts}pts</span></div>`;
@@ -818,7 +829,7 @@ function buildMatchCardHtml(g) {
       <div><div class="match-team-name">${hN}</div>${hOwner}</div>
     </div>
     <div class="match-center">
-      <div class="${scoreClass}">${hScore} – ${aScore}</div>
+      <div class="${scoreClass}">${hScore} - ${aScore}</div>
       <div class="match-meta">${roundLabel(g.type,g.group,g.matchday)}</div>
       <div class="match-meta">${formatDate(g.local_date)}</div>
       ${liveBadge}
